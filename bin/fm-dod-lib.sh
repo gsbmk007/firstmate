@@ -164,6 +164,17 @@ When this task works on Firstmate itself, the repository root `AGENTS.md` (also 
 Project instructions still govern the work wherever they do not conflict with this worker identity, including `CONTRIBUTING.md` and `firstmate-coding-guidelines` for Firstmate changes.
 EOF
   printf "If the \`firstmate-coding-guidelines\` skill name does not resolve in this session, read \`%s/.agents/skills/firstmate-coding-guidelines/SKILL.md\` instead.\n" "$root"
+  # Some native Windows runtimes run commands in PowerShell, where the POSIX
+  # commands and paths in a brief fail and plain `bash` can start WSL.
+  case "${OSTYPE:-}" in
+    msys*|cygwin*)
+      local git_root
+      git_root=$(cygpath -w /)
+      git_root=${git_root%\\}
+      printf "The commands in these instructions are Git Bash commands with Git Bash paths. If your shell is PowerShell or cmd, run them with \`& '%s'\` (write a command that has quotes into a script file first and pass that file), never with a bare \`bash\`.\n" "$git_root\\bin\\bash.exe"
+      printf "After appending a status line, read the status file back and confirm the line is there before you say it is recorded.\n"
+      ;;
+  esac
 }
 
 # Return 0 when <mode> is one of the two publishing modes, whose Definition of

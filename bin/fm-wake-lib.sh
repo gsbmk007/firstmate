@@ -16,6 +16,22 @@ FM_LOCK_STALE_AFTER="${FM_LOCK_STALE_AFTER:-2}"
 # confirm and 0.5s attach polls, and forking uname per call is a measurable cost on
 # the platform (Git Bash/MSYS) that already pays the highest fork price.
 _FM_UNAME=$(uname 2>/dev/null || echo unknown)
+# Git Bash/MSYS `ln -s` deep-copies its target unless told otherwise, so a lock
+# link would be a plain directory that never reads back. winsymlinks:sys makes an
+# MSYS symlink with an exclusive create and needs neither elevation nor Developer
+# Mode. Only MSYS programs follow it, so it is applied to lock links alone and
+# never exported. Other platforms ignore the MSYS variable.
+# -n also applies there: without it a contender links inside the current owner's
+# directory, and the slow process start on Windows lets that owner release before
+# the stray link is removed, stranding its directory.
+_FM_LOCK_LN_MSYS=${MSYS-}
+_FM_LOCK_LN_FLAGS=-s
+case "$_FM_UNAME" in
+  MINGW*|MSYS*)
+    _FM_LOCK_LN_MSYS="${_FM_LOCK_LN_MSYS:+$_FM_LOCK_LN_MSYS }winsymlinks:sys"
+    _FM_LOCK_LN_FLAGS=-sn
+    ;;
+esac
 mkdir -p "$STATE"
 
 # Most wake-library consumers need only queue and lock primitives, including
@@ -734,6 +750,26 @@ fm_lock_claim() {
   return 0
 }
 
+# True when `ln -s` here yields a link that reads back. Probed only after a link
+# attempt that reported success but published no link.
+fm_lock_symlinks_work() {  # <existing-owner-dir>
+  local probe="$1.probe" rc=1
+  MSYS="$_FM_LOCK_LN_MSYS" ln -s "$1" "$probe" 2>/dev/null
+  fm_lock_points_to_owner "$probe" "$1" && rc=0
+  fm_lock_discard_copy "$probe"
+  return "$rc"
+}
+
+# Remove a link, or the directory an `ln -s` that cannot link left in its place.
+fm_lock_discard_copy() {  # <path>
+  if [ -L "$1" ]; then
+    rm -f "$1" 2>/dev/null || true
+  elif [ -d "$1" ]; then
+    fm_lock_clean_known_files "$1"
+    rmdir "$1" 2>/dev/null || true
+  fi
+}
+
 # A fatal signal can enter EXIT while an external filesystem command is still
 # running. The acquiring frame exposes its pending child through dynamically
 # scoped locals so cleanup can join it before releasing/sweeping ownership.
@@ -756,7 +792,7 @@ fm_lock_wait_pending_mutation() {
 }
 
 fm_lock_try_create() {
-  local lockdir=$1 allowed_steal_owner=${2:-} ownerdir=
+  local lockdir=$1 allowed_steal_owner=${2:-} ln_status=0 copy ownerdir=
   local FM_LOCK_PENDING_PREVIOUS_PID FM_LOCK_PENDING_PID=
   FM_LOCK_OWNER_DIR=
   if [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
@@ -792,9 +828,10 @@ fm_lock_try_create() {
     fm_lock_discard_owner "$ownerdir"
     return 1
   fi
-  ln -s "$ownerdir" "$lockdir" 2>/dev/null &
+  MSYS="$_FM_LOCK_LN_MSYS" ln "$_FM_LOCK_LN_FLAGS" "$ownerdir" "$lockdir" 2>/dev/null &
   FM_LOCK_PENDING_PID=$!
-  if wait "$FM_LOCK_PENDING_PID" && fm_lock_points_to_owner "$lockdir" "$ownerdir"; then
+  wait "$FM_LOCK_PENDING_PID" || ln_status=$?
+  if [ "$ln_status" -eq 0 ] && fm_lock_points_to_owner "$lockdir" "$ownerdir"; then
     if fm_lock_claim "$lockdir" "$ownerdir" "$allowed_steal_owner"; then
       FM_LOCK_OWNER_DIR=$ownerdir
       return 0
@@ -804,9 +841,23 @@ fm_lock_try_create() {
     fi
   else
     fm_lock_remove_stray_owner_link "$lockdir" "$ownerdir"
+    # A successful `ln -s` that left no link either lost to a real directory or
+    # cannot link at all. The latter can never acquire, so waiters must refuse.
+    if [ "$ln_status" -eq 0 ] && [ ! -L "$lockdir" ] && ! fm_lock_symlinks_work "$ownerdir"; then
+      FM_LOCK_UNSUPPORTED=$lockdir
+      copy="$lockdir/${ownerdir##*/}"
+      [ ! -d "$copy" ] || fm_lock_discard_copy "$copy"
+      if [ "$(cat "$lockdir/pid" 2>/dev/null || true)" = "$(cat "$ownerdir/pid" 2>/dev/null || true)" ]; then
+        fm_lock_discard_copy "$lockdir"
+      fi
+    fi
   fi
   fm_lock_discard_owner "$ownerdir"
   return 1
+}
+
+fm_lock_report_unsupported() {
+  echo "error: cannot create a symbolic link for lock $FM_LOCK_UNSUPPORTED; this shell or filesystem does not support the symlinks Firstmate locks require" >&2
 }
 
 fm_lock_remove_path() {
@@ -1538,6 +1589,7 @@ fm_lock_try_acquire() {
   FM_LOCK_OWNER_DIR=
   FM_LOCK_RECOVERED_PID=
   FM_LOCK_RECLAIM_FAILED_PATH=
+  FM_LOCK_UNSUPPORTED=
 
   if fm_lock_try_create "$lockdir"; then
     return 0
@@ -1667,6 +1719,10 @@ fm_lock_parent_gone() {  # <lockdir>
 fm_lock_acquire_wait() {
   local lockdir=$1 refuse_unreapable=${2:-}
   while ! fm_lock_try_acquire "$lockdir"; do
+    if [ -n "${FM_LOCK_UNSUPPORTED:-}" ]; then
+      fm_lock_report_unsupported
+      return 1
+    fi
     if [ "$refuse_unreapable" = --refuse-unreapable ] && [ -n "${FM_LOCK_RECLAIM_FAILED_PATH:-}" ]; then
       echo "error: cannot reclaim lock directory $FM_LOCK_RECLAIM_FAILED_PATH; inspect its contents and permissions" >&2
       return 1
@@ -1694,6 +1750,10 @@ fm_lock_acquire_wait_max() {  # <lockdir> <max-seconds>
   local lockdir=$1 seconds=$2 deadline grace_deadline='' pid
   deadline=$((SECONDS + seconds))
   while ! fm_lock_try_acquire "$lockdir"; do
+    if [ -n "${FM_LOCK_UNSUPPORTED:-}" ]; then
+      fm_lock_report_unsupported
+      return 1
+    fi
     if [ "$SECONDS" -ge "$deadline" ]; then
       pid=$(cat "$lockdir/pid" 2>/dev/null || true)
       case "$pid" in

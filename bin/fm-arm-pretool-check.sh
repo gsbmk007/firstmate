@@ -125,7 +125,11 @@ if [ "$CMD_SET" -eq 0 ]; then
   if [ "$CURSOR_MODE" -eq 0 ] && [ "$AGY_MODE" -eq 0 ] && fm_hook_payload_is_foreign_host "$PAYLOAD"; then
     exit 0
   fi
-  CMD=$(printf '%s' "$PAYLOAD" | jq -r '(.toolCall.args.CommandLine // .toolCall.args.command // .toolInput.command // .tool_input.command // empty)' 2>/dev/null) || exit 0
+  # Native Windows jq ends lines with CRLF unless asked for binary output, which
+  # would break the line continuations inside a multi-line command.
+  JQ_BINARY=
+  case "${OSTYPE:-}" in msys*|cygwin*) JQ_BINARY=-b ;; esac
+  CMD=$(printf '%s' "$PAYLOAD" | jq ${JQ_BINARY:+"$JQ_BINARY"} -r '(.toolCall.args.CommandLine // .toolCall.args.command // .toolInput.command // .tool_input.command // empty)' 2>/dev/null) || exit 0
   [ -n "$CMD" ] || exit 0
   # Kept for transport parity only.
   # shellcheck disable=SC2034
@@ -181,7 +185,14 @@ POLICY="$ROOT/bin/fm-arm-command-policy.mjs"
 command -v node >/dev/null 2>&1 || exit 0
 [ -f "$POLICY" ] || exit 0
 
-POLICY_OUTPUT=$(node "$POLICY" --command "$CMD" --root "$ROOT" --home "$ACTIVE_HOME" 2>/dev/null) || exit 0
+# Git Bash rewrites path-shaped arguments for Windows Node, which would change
+# the submitted command and spell the roots differently from the paths inside
+# it. Pass every argument through verbatim and convert only the script path.
+NODE_POLICY=$POLICY
+case "${OSTYPE:-}" in
+  msys*|cygwin*) NODE_POLICY=$(cygpath -m "$POLICY" 2>/dev/null) || exit 0 ;;
+esac
+POLICY_OUTPUT=$(MSYS2_ARG_CONV_EXCL='*' node "$NODE_POLICY" --command "$CMD" --root "$ROOT" --home "$ACTIVE_HOME" 2>/dev/null) || exit 0
 [ -n "$POLICY_OUTPUT" ] || exit 0
 
 TAB=$(printf '\t')

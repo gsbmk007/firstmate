@@ -117,7 +117,11 @@ if [ "$CMD_SET" -eq 0 ]; then
   if [ "$CURSOR_MODE" -eq 0 ] && [ "$AGY_MODE" -eq 0 ] && fm_hook_payload_is_foreign_host "$PAYLOAD"; then
     exit 0
   fi
-  CMD=$(printf '%s' "$PAYLOAD" | jq -r '(.toolCall.args.CommandLine // .toolCall.args.command // .toolInput.command // .tool_input.command // empty)' 2>/dev/null) || exit 0
+  # Native Windows jq ends lines with CRLF unless asked for binary output, which
+  # would break the line continuations inside a multi-line command.
+  JQ_BINARY=
+  case "${OSTYPE:-}" in msys*|cygwin*) JQ_BINARY=-b ;; esac
+  CMD=$(printf '%s' "$PAYLOAD" | jq ${JQ_BINARY:+"$JQ_BINARY"} -r '(.toolCall.args.CommandLine // .toolCall.args.command // .toolInput.command // .tool_input.command // empty)' 2>/dev/null) || exit 0
 fi
 
 [ -n "$CMD" ] || exit 0

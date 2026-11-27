@@ -813,8 +813,13 @@ fm_backend_herdr_presentation_lock_namespace_valid() {
   [ -d "$dir" ] && [ ! -L "$dir" ] || return 1
   expected_uid=$(id -u 2>/dev/null) || return 1
   owner=$(fm_backend_herdr_presentation_lock_namespace_uid "$dir") || return 1
+  [ "$owner" = "$expected_uid" ] || return 1
+  # Git Bash stores no POSIX permission bits, so a private folder still reads as
+  # 755. There /tmp is the account's own Windows temp folder, whose Windows
+  # permissions provide the privacy; the link and owner checks still apply.
+  case "${OSTYPE:-}" in msys*|cygwin*) return 0 ;; esac
   mode=$(fm_backend_herdr_presentation_lock_namespace_mode "$dir") || return 1
-  [ "$owner" = "$expected_uid" ] && [ "$mode" = 700 ]
+  [ "$mode" = 700 ]
 }
 
 # Resolve the one verified running named-session socket path as an absolute
@@ -3214,9 +3219,13 @@ fm_backend_herdr_target_ready() {  # <target>
 # process's cwd instead, which is what changes when `treehouse get` enters its
 # worktree subshell - confirmed live against a real treehouse acquisition.
 fm_backend_herdr_current_path() {  # <target>
+  local filter='.result.pane.foreground_cwd // empty'
   fm_backend_herdr_target_ready "$1" || return 0
+  # Native Windows Herdr reports no foreground_cwd. Its `cwd` instead follows
+  # the folder the shell announces with OSC 9;9, so read that there.
+  case "${OSTYPE:-}" in msys*|cygwin*) filter='.result.pane.foreground_cwd // .result.pane.cwd // empty' ;; esac
   fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" pane get "$FM_BACKEND_HERDR_PANE" 2>/dev/null \
-    | jq -r '.result.pane.foreground_cwd // empty' 2>/dev/null
+    | jq -r "$filter" 2>/dev/null | tr -d '\r'
 }
 
 # fm_backend_herdr_send_text_line: send one line of TEXT then submit,

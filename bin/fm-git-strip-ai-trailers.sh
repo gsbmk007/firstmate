@@ -197,7 +197,9 @@ case \${GIT_CONFIG_COUNT:-} in
   count=\$((10#\$GIT_CONFIG_COUNT)) i=0 kept=0
   while [ "\$i" -lt "\$count" ]; do
     key=GIT_CONFIG_KEY_\$i value=GIT_CONFIG_VALUE_\$i
-    if [ "\${!key-}" != core.hooksPath ] || [ "\${!value-}" != "\$ours" ]; then
+    # -ef also matches another spelling of this directory: Git Bash hands
+    # native git a C:/ form of a /c/ path.
+    if [ "\${!key-}" != core.hooksPath ] || ! { [ "\${!value-}" = "\$ours" ] || [ "\${!value-}" -ef "\$ours" ]; }; then
       [ "\$i" = "\$kept" ] || export "GIT_CONFIG_KEY_\$kept=\${!key-}" "GIT_CONFIG_VALUE_\$kept=\${!value-}"
       kept=\$((kept + 1))
     fi
@@ -215,7 +217,7 @@ orig=\$(unset GIT_CONFIG_PARAMETERS; git rev-parse --path-format=absolute --git-
   echo "fm-git-strip-ai-trailers: cannot resolve this repository's hooks directory; refusing to skip its \$name hook" >&2
   exit 1
 }
-if [ "\$orig" = "\$ours" ]; then
+if [ "\$orig" = "\$ours" ] || [ "\$orig" -ef "\$ours" ]; then
   exit 0
 fi
 if [ -x "\$orig/\$name" ]; then

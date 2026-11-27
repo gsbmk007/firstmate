@@ -66,6 +66,18 @@ Full detail on every feature lives in [docs/architecture.md](docs/architecture.m
 The first mate detects supported missing or outdated tools and offers their install or upgrade after you approve.
 Backend-specific setup is linked in [Documentation](#documentation).
 
+### Native Windows (Git Bash)
+
+Native Windows support is partial and uses Git for Windows, not WSL.
+Run Firstmate's scripts from Git Bash, because `bash` from PowerShell can resolve to the WSL launcher.
+
+- State locks create their own Git Bash symlinks, so they need neither Developer Mode nor an `MSYS` setting.
+- The repository's tracked symlinks, including `.claude/skills`, need Windows Developer Mode and `core.symlinks=true` at clone time; without them they are plain files and a harness loads no Firstmate skills from them.
+- tmux has no native Git for Windows build, so select another [runtime backend](docs/configuration.md#runtime-backend-configbackend--fm_backend); no backend is verified for worker spawns on native Windows.
+- Git Bash does not store POSIX permission bits, so features that require private file modes, including pull-request merge polling and custom checks, refuse rather than run.
+- Native Windows `jq` ends output lines with CRLF; the two command guards ask for LF output, but scripts that read `jq` results line by line do not yet.
+- Without `lsof`, cleanup cannot find or stop processes a worker left running.
+
 ### Recommended harnesses
 
 **Claude Code, Grok, and Pi are equal co-primary recommendations** for running the primary firstmate session, with `pi-signed` supported as Pi's distinct signed-wrapper identity.

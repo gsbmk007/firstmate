@@ -4232,6 +4232,34 @@ test_kill_is_best_effort() {
   pass "fm_backend_herdr_kill: calls pane close and stays best-effort on failure"
 }
 
+# Git Bash reports every private folder as 755, so only there is the mode ignored.
+test_presentation_lock_namespace_mode_check_per_platform() {
+  local dir="$TMP_ROOT/lock-ns-mode"
+  mkdir -p "$dir"
+  bash -c '. "$0/bin/backends/herdr.sh"
+    fm_backend_herdr_presentation_lock_namespace_uid() { id -u; }
+    fm_backend_herdr_presentation_lock_namespace_mode() { printf 755; }
+    OSTYPE=msys; fm_backend_herdr_presentation_lock_namespace_valid "$1" || exit 1
+    OSTYPE=linux-gnu; ! fm_backend_herdr_presentation_lock_namespace_valid "$1" || exit 2
+    fm_backend_herdr_presentation_lock_namespace_uid() { printf 999999999; }
+    OSTYPE=msys; ! fm_backend_herdr_presentation_lock_namespace_valid "$1" || exit 3
+  ' "$ROOT" "$dir" || fail "lock namespace check per platform failed with status $?"
+  pass "presentation lock namespace: mode ignored only on Git Bash, owner still required"
+}
+
+# Native Windows Herdr reports only cwd; other platforms must not read it.
+test_current_path_windows_falls_back_to_cwd() {
+  local out
+  out=$(bash -c '. "$0/bin/backends/herdr.sh"
+    fm_backend_herdr_target_ready() { FM_BACKEND_HERDR_SESSION=default; FM_BACKEND_HERDR_PANE=w1:p2; }
+    fm_backend_herdr_cli() { printf %s "{\"result\":{\"pane\":{\"cwd\":\"/tmp/shell-folder\"}}}"; }
+    OSTYPE=msys; printf "%s|" "$(fm_backend_herdr_current_path default:w1:p2)"
+    OSTYPE=linux-gnu; printf "%s" "$(fm_backend_herdr_current_path default:w1:p2)"
+  ' "$ROOT")
+  [ "$out" = "/tmp/shell-folder|" ] || fail "current_path should use cwd only on Git Bash, got '$out'"
+  pass "fm_backend_herdr_current_path: falls back to cwd on Git Bash only"
+}
+
 test_current_path_reads_cwd() {
   local dir log resp fb out
   dir="$TMP_ROOT/cwd"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
@@ -6685,6 +6713,8 @@ test_capture_preserves_pane_read_failure
 test_send_key_normalizes_and_targets_pane
 test_kill_is_best_effort
 test_current_path_reads_cwd
+test_presentation_lock_namespace_mode_check_per_platform
+test_current_path_windows_falls_back_to_cwd
 test_busy_state_working_maps_to_busy
 test_busy_state_done_and_blocked_map_to_idle
 test_busy_state_unknown_on_no_agent

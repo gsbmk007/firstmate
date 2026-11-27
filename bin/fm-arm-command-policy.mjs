@@ -601,10 +601,13 @@ const PROTECTED_SCRIPTS = [
   { relative: "bin/fm-watch.sh", kind: "watch" },
 ];
 
+// Command words and roots are POSIX shell paths, so they are compared with
+// path.posix: Windows Node's native path functions would turn the separators
+// into backslashes and no protected script would ever match.
 function protectedIdentity(value, root) {
-  const normalized = path.normalize(value);
+  const normalized = path.posix.normalize(value);
   for (const { relative, kind } of PROTECTED_SCRIPTS) {
-    if (normalized === relative || normalized === path.join(root, relative) || normalized.endsWith(`/${relative}`)) return kind;
+    if (normalized === relative || normalized === path.posix.join(root, relative) || normalized.endsWith(`/${relative}`)) return kind;
   }
   return "";
 }
@@ -870,7 +873,7 @@ function analyzeProgram(command, context, depth = 0) {
 function xModePathAllowed(value, home) {
   if (value === "config/x-mode.env" || value === "./config/x-mode.env") return true;
   if (!path.isAbsolute(value)) return false;
-  return path.normalize(value) === path.join(path.normalize(home), "config/x-mode.env");
+  return path.posix.normalize(value) === path.posix.join(path.posix.normalize(home), "config/x-mode.env");
 }
 
 function ordinaryWordsOnly(tokens) {
@@ -913,7 +916,7 @@ function blessedProgram(analysis, context) {
 }
 
 function decision(command, root, home) {
-  const context = { root: path.normalize(root), home: path.normalize(home), protectedVariables: new Set(), watcherPatterns: new Set(), watcherPids: new Set() };
+  const context = { root: path.posix.normalize(root), home: path.posix.normalize(home), protectedVariables: new Set(), watcherPatterns: new Set(), watcherPids: new Set() };
   const analysis = analyzeProgram(command, context);
   if (analysis.broadKill) return deny("broad-watcher-kill");
   if (analysis.error && analysis.protectedFound) return deny("unclassifiable-protected-command");

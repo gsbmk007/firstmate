@@ -528,6 +528,60 @@ test_lock_single_winner_under_concurrency() {
   pass "concurrent fm_lock_try_acquire yields exactly one winner"
 }
 
+# A held lock must be a link that reads back, which Git Bash's default
+# copy-mode `ln -s` does not give, and a losing contender must leave nothing
+# inside the holder's owner directory.
+test_lock_publishes_a_readable_link() {
+  local dir state lockdir out
+  dir=$(make_case lock-readable-link)
+  state="$dir/state"
+  lockdir="$state/.contend.lock"
+  # shellcheck disable=SC2016 # Positional parameters expand in the child shell.
+  out=$(env -u MSYS FM_STATE_OVERRIDE="$state" bash -c '
+    . "$1"
+    fm_lock_try_acquire "$2" || exit 7
+    [ -L "$2" ] || exit 8
+    [ "$(readlink "$2")" = "$FM_LOCK_OWNER_DIR" ] || exit 9
+    bash -c ". \"\$1\"; fm_lock_try_acquire \"\$2\"" _ "$1" "$2" && exit 10
+    find "$2/" -mindepth 1 -name "*.owner.*"
+    fm_lock_release "$2"
+  ' _ "$LIB" "$lockdir") || fail "lock link was not published and held (rc=$?)"
+  [ -z "$out" ] || fail "a losing contender left entries in the owner directory: $out"
+  [ -z "$(ls -A "$state")" ] || fail "release left lock residue: $(ls -A "$state")"
+  pass "a held lock is a readable link and contention leaves no residue"
+}
+
+test_lock_refuses_when_symlinks_are_unsupported() {
+  local dir state rc
+  dir=$(make_case lock-no-symlinks)
+  state="$dir/state"
+  # `ln -s` that reports success but copies, as Git Bash does by default.
+  cat > "$dir/fakebin/ln" <<'SH'
+#!/usr/bin/env bash
+src=
+dst=
+for arg in "$@"; do
+  case "$arg" in
+    -*) ;;
+    *) if [ -z "$src" ]; then src=$arg; else dst=$arg; fi ;;
+  esac
+done
+[ ! -d "$dst" ] || dst="$dst/${src##*/}"
+cp -R "$src" "$dst"
+SH
+  chmod +x "$dir/fakebin/ln"
+  rc=0
+  # shellcheck disable=SC2016 # Positional parameters expand in the child shell.
+  PATH="$dir/fakebin:$PATH" FM_STATE_OVERRIDE="$state" timeout 120 bash -c '
+    . "$1"
+    fm_lock_acquire_wait "$STATE/.contend.lock"
+  ' _ "$LIB" 2> "$dir/err" || rc=$?
+  [ "$rc" -eq 1 ] || fail "expected an immediate refusal without symlink support, got rc=$rc"
+  grep -q 'cannot create a symbolic link' "$dir/err" || fail "refusal did not name the cause: $(cat "$dir/err")"
+  [ -z "$(ls -A "$state")" ] || fail "refusal left lock residue: $(ls -A "$state")"
+  pass "a shell that cannot create symlinks refuses the lock instead of retrying"
+}
+
 test_lock_steals_dead_pid_lock() {
   local dir state lockdir dead rc newpid
   dir=$(make_case lock-dead-steal)
@@ -2846,6 +2900,8 @@ test_lock_failed_create_discards_owner
 test_session_lock_real_directory_residue
 test_lock_empty_pid_uses_minimum_grace
 test_lock_late_claim_loses_after_recreate
+test_lock_publishes_a_readable_link
+test_lock_refuses_when_symlinks_are_unsupported
 test_lock_bounded_wait_earns_one_grace_window_for_unpublished_pid
 test_bounded_deadline_unpublished_holder
 test_bounded_deadline_exited_holder
